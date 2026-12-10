@@ -1,0 +1,554 @@
+openapi: 3.0.3
+
+info:
+  title: Alley Platform API
+  description: |
+    Програмний інтерфейс соціальної платформи обміну медіаконтентом Alley.
+    Контракт фіксує взаємодію між контейнерами PWA-клієнт і REST API,
+    спроєктованими у підрозділі 2.2 (C4 Container Diagram).
+    Реалізує вимоги SRS-FUN-01, SRS-FUN-02, SRS-FUN-03, SRS-FUN-04, SRS-FUN-05,
+    SRS-FUN-08, SRS-FUN-09 та SRS-FUN-12.
+    Версія 1.1.0 додає операції автентифікації та підписки, код 503 для створення
+    публікації та код 422 для порушення бізнес-правил.
+  version: 1.1.0
+  contact:
+    name: Шостак Н. О., група 443-1
+  license:
+    name: MIT
+
+servers:
+  - url: https://api.alley.local/api/v1
+    description: Локальне середовище розгортання (docker compose)
+
+tags:
+  - name: auth
+    description: Автентифікація та керування сесіями
+  - name: users
+    description: Соціальний граф і підписки
+  - name: posts
+    description: Публікації та медіаконтент
+  - name: feed
+    description: Формування хронологічної стрічки
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Автентифікувати користувача
+      description: |
+        Перевіряє пару «адреса електронної пошти — пароль» і видає access-токен
+        у тілі відповіді та refresh-токен у cookie з атрибутами HttpOnly, Secure,
+        SameSite=Strict (SRS-FUN-01). Частоту звернень обмежено 10 запитами
+        за хвилину з однієї IP-адреси (SRS-FUN-03).
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Автентифікацію виконано
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/RefreshTokenCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Оновити пару токенів
+      description: |
+        Приймає refresh-токен лише з cookie, відкликає попередню сесію та видає
+        нову пару токенів (ротація, SRS-FUN-02). Повторне пред'явлення
+        відкликаного токена відкликає всі сесії облікового запису.
+      operationId: refreshTokens
+      security: []
+      parameters:
+        - name: refresh_token
+          in: cookie
+          required: true
+          description: Непрозорий refresh-токен довжиною 256 біт
+          schema:
+            type: string
+            minLength: 43
+            maxLength: 128
+      responses:
+        '200':
+          description: Пару токенів оновлено
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/RefreshTokenCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/sessions:
+    delete:
+      tags: [auth]
+      summary: Завершити всі сесії облікового запису
+      description: Відкликає всі refresh-токени власника access-токена (SRS-FUN-02).
+      operationId: revokeAllSessions
+      responses:
+        '204':
+          description: Усі сесії відкликано
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /users/me/following/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        description: Ідентифікатор облікового запису, на який виконується підписка
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [users]
+      summary: Підписатися на обліковий запис
+      description: |
+        Ідемпотентна операція: повторний запит не створює другого ребра графа.
+        Ідентифікатор підписника береться з поля sub access-токена (SRS-FUN-08).
+      operationId: followUser
+      responses:
+        '204':
+          description: Підписку створено або вона вже існувала
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      tags: [users]
+      summary: Скасувати підписку
+      description: Ідемпотентна операція; відсутність підписки не є помилкою.
+      operationId: unfollowUser
+      responses:
+        '204':
+          description: Підписку скасовано або вона була відсутня
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /posts:
+    post:
+      tags: [posts]
+      summary: Створити публікацію
+      description: |
+        Приймає набір від 1 до 10 зображень, виконує синхронну валідацію
+        формату й розміру, створює запис у стані `pending` та повертає
+        відповідь до початку асинхронної постобробки (SRS-FUN-04, SRS-FUN-05).
+      operationId: createPost
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CreatePostRequest'
+      responses:
+        '202':
+          description: Публікацію прийнято, постобробка виконується асинхронно
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /posts/{postId}:
+    get:
+      tags: [posts]
+      summary: Отримати публікацію за ідентифікатором
+      operationId: getPostById
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          description: Ідентифікатор публікації
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Публікацію знайдено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /feed:
+    get:
+      tags: [feed]
+      summary: Отримати сторінку хронологічної стрічки
+      description: |
+        Повертає публікації облікових записів, на які підписаний користувач.
+        Посторінкова вибірка виконується за ключем (keyset pagination):
+        параметр `cursor` містить закодовану позицію останнього елемента
+        попередньої сторінки (SRS-FUN-09).
+      operationId: getFeed
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: Курсор позиції, отриманий у полі `nextCursor` попередньої відповіді
+          schema:
+            type: string
+            maxLength: 128
+            pattern: '^[A-Za-z0-9_-]+$'
+        - name: limit
+          in: query
+          required: false
+          description: Кількість публікацій на сторінці
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Сторінку стрічки сформовано
+          headers:
+            X-Cache:
+              description: Ознака влучання в кеш Redis
+              schema:
+                type: string
+                enum: [HIT, MISS]
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access-токен, підписаний алгоритмом RS256, час життя 15 хвилин
+        (SRS-NFR-SEC-01). Передається у заголовку `Authorization: Bearer <token>`.
+
+  headers:
+    RefreshTokenCookie:
+      description: |
+        Refresh-токен у cookie з атрибутами HttpOnly; Secure; SameSite=Strict;
+        Path=/api/v1/auth; Max-Age=2592000 (30 діб, SRS-NFR-SEC-01)
+      schema:
+        type: string
+    XCorrelationId:
+      description: Наскрізний кореляційний ідентифікатор запиту (SRS-NFR-OBS-01)
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+
+    TokenResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn]
+      properties:
+        accessToken:
+          type: string
+          description: JWT, підписаний алгоритмом RS256
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          description: Час життя access-токена в секундах
+          example: 900
+
+    CreatePostRequest:
+      type: object
+      required: [images]
+      additionalProperties: false
+      properties:
+        images:
+          type: array
+          description: Набір зображень публікації
+          minItems: 1
+          maxItems: 10
+          items:
+            type: string
+            format: binary
+        caption:
+          type: string
+          maxLength: 2200
+          description: Текстовий опис публікації
+        ttlHours:
+          type: integer
+          description: Час життя публікації у годинах; відсутність поля означає постійну публікацію
+          enum: [6, 12, 24]
+
+    PostResponse:
+      type: object
+      required: [id, authorId, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+          format: uuid
+        caption:
+          type: string
+          nullable: true
+          maxLength: 2200
+        status:
+          $ref: '#/components/schemas/PostStatus'
+        ttlHours:
+          type: integer
+          nullable: true
+          enum: [6, 12, 24]
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Момент переведення в архів; відповідає полю `expires_at` типу TIMESTAMPTZ
+        media:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaAsset'
+        createdAt:
+          type: string
+          format: date-time
+
+    PostStatus:
+      type: string
+      description: Стан публікації; відповідає типу `post_status` у схемі бази даних
+      enum: [pending, processing, published, failed, archived]
+
+    MediaAsset:
+      type: object
+      required: [id, position, variants]
+      properties:
+        id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: Порядок зображення в каруселі
+        mimeType:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+        widthPx:
+          type: integer
+          minimum: 1
+        heightPx:
+          type: integer
+          minimum: 1
+        exifStripped:
+          type: boolean
+          description: Підтвердження видалення секції EXIF (SRS-FUN-07)
+        variants:
+          type: object
+          required: [thumbnail, feed, full]
+          properties:
+            thumbnail:
+              type: string
+              format: uri
+            feed:
+              type: string
+              format: uri
+            full:
+              type: string
+              format: uri
+
+    FeedResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PostResponse'
+        nextCursor:
+          type: string
+          nullable: true
+          description: Курсор наступної сторінки; `null` означає кінець вибірки
+
+    Error:
+      type: object
+      required: [code, message, correlationId]
+      properties:
+        code:
+          type: string
+          description: Машинозчитуваний код помилки
+          example: VALIDATION_FAILED
+        message:
+          type: string
+          description: Опис помилки для розробника
+        correlationId:
+          type: string
+          format: uuid
+        details:
+          type: array
+          description: Перелік полів, що не пройшли валідацію
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              issue:
+                type: string
+
+  responses:
+
+    BadRequest:
+      description: Запит не пройшов валідацію
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    Unauthorized:
+      description: Access-токен відсутній, прострочений або має недійсний підпис
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    Forbidden:
+      description: Обліковий запис не має прав на цей ресурс
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    NotFound:
+      description: Ресурс не знайдено або видалено
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    PayloadTooLarge:
+      description: Перевищено ліміт 10 МБ на файл або 60 МБ на запит (SRS-FUN-04)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    UnsupportedMediaType:
+      description: Формат файлу не належить до дозволених
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    TooManyRequests:
+      description: Перевищено обмеження частоти звернень (SRS-FUN-03)
+      headers:
+        Retry-After:
+          description: Кількість секунд до наступної дозволеної спроби
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    UnprocessableEntity:
+      description: Порушено бізнес-правило (ліміт 1000 підписок, підписка на власний обліковий запис)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    ServiceUnavailable:
+      description: Залежність тимчасово недоступна (об'єктне сховище або Redis)
+      headers:
+        Retry-After:
+          description: Кількість секунд до наступної спроби
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    InternalServerError:
+      description: Внутрішня помилка сервера
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
