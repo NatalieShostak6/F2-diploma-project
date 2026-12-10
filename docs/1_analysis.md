@@ -30,7 +30,7 @@
 
 **Архітектурний патерн.** Подієво-керована архітектура з повною декомпозицією на незалежні сервіси, побудована на протоколі AT Protocol. Виділено три типи вузлів: Personal Data Server зберігає репозиторій записів окремого користувача; Relay обходить мережу, агрегує потоки окремих серверів і віддає єдиний потік подій (firehose); AppView споживає цей потік і формує стрічки та подання для клієнта. Ролі ідентифікації, зберігання, модерації та формування стрічок розділені між різними сервісами й можуть надаватися різними операторами.
 
-**Протоколи обміну.** Клієнтські виклики виконуються через HTTP за схемою XRPC з описом контрактів у форматі Lexicon. Потік подій доставляється через WebSocket на ендпоінті `com.atproto.sync.subscribeRepos`, корисне навантаження кодується у двійковому форматі CBOR. Для спрощення споживання існує альтернативний потік Jetstream, що конвертує вихідний потік у JSON зі стисненням та зменшеним обсягом трафіку.
+**Протоколи обміну.** Клієнтські виклики виконуються через HTTP за схемою XRPC з описом контрактів у форматі Lexicon. Потік подій доставляється через WebSocket на маршруті `com.atproto.sync.subscribeRepos`, корисне навантаження кодується у двійковому форматі CBOR. Для спрощення споживання існує альтернативний потік Jetstream, що конвертує вихідний потік у JSON зі стисненням та зменшеним обсягом трафіку.
 
 **Стек даних.** Репозиторій кожного користувача є окремим сховищем криптографічно підписаних записів, організованих у дерево Меркла; типовим сховищем виступає SQLite на рівні окремого сервера. AppView будує власні похідні індекси з потоку подій. Узгодженість досягається не транзакціями, а самоперевірністю даних: кожен запис підписано, а відновлення після розриву з'єднання виконується за монотонним курсором позиції в потоці.
 
@@ -42,7 +42,7 @@
 
 | Критерій | Instagram | Mastodon | Bluesky | Alley (проєктована система) |
 | --- | --- | --- | --- | --- |
-| Тип архітектури | Шардований моноліт на Django з частковою декомпозицією у сервіси | Моноліт на Ruby on Rails із виділеними процесами фонових задач | Подієво-керована архітектура з незалежних сервісів PDS / Relay / AppView | Модульний моноліт із асинхронним ядром і трьома процесами: API, пул воркерів, Real-Time шлюз |
+| Тип архітектури | Шардований моноліт на Django з частковою декомпозицією у сервіси | Моноліт на Ruby on Rails із виділеними процесами фонових задач | Подієво-керована архітектура з незалежних сервісів PDS / Relay / AppView | Модульний моноліт із асинхронним ядром і трьома процесами: API, пул фонових обробників, Real-Time шлюз |
 | Протоколи обміну | HTTP (REST), внутрішня взаємодія через брокер RabbitMQ | HTTP (REST), WebSocket для потокових оновлень, ActivityPub для федерації | HTTP (XRPC), WebSocket із кодуванням CBOR, альтернативний потік Jetstream у JSON | HTTP (REST) з контрактом OpenAPI, WebSocket через Socket.io, внутрішня шина доменних подій |
 | Стек даних | PostgreSQL з шардуванням, Cassandra для стрічок, Memcached | PostgreSQL як єдине джерело істини, Redis для черг і кешу стрічок, S3-сумісне сховище | SQLite на рівні репозиторію користувача, похідні індекси в AppView | PostgreSQL із версійованими міграціями, Redis для черг, кешу й Pub/Sub, S3-сумісне сховище |
 | Механізм відмовостійкості | Реплікація та шардування на рівні сховища, повторні спроби на рівні брокера | Перезапуск процесів виконавців, розділення черг, репліки PostgreSQL | Самоперевірність підписаних записів, відновлення потоку за монотонним курсором | Персистентні черги BullMQ з повторними спробами, ідемпотентні споживачі, відновлювальне сканування при старті |
@@ -107,28 +107,28 @@
 
 ### 1.5.2 Функціональні вимоги (Core Features)
 
-**Модуль ідентифікації та доступу**
+#### Модуль ідентифікації та доступу
 
-1. Виконувати реєстрацію та автентифікацію облікових записів за схемою JWT із парою access/refresh-токенів, зберігати refresh-токени в Redis із керованим часом життя, підтримувати їх ротацію та примусове завершення активних сесій; обмежувати частоту звернень до ендпоінтів автентифікації за алгоритмом Token Bucket.
+1\. Виконувати реєстрацію та автентифікацію облікових записів за схемою JWT із парою access/refresh-токенів, зберігати refresh-токени в Redis із керованим часом життя, підтримувати їх ротацію та примусове завершення активних сесій; обмежувати частоту звернень до маршрутів автентифікації за алгоритмом Token Bucket.
 
-**Модуль публікацій та медіа**
+#### Модуль публікацій та медіа
 
-2. Приймати публікацію з набором до десяти зображень, виконувати синхронну валідацію формату й розміру, створювати запис у стані `pending` та повертати відповідь клієнту до початку постобробки.
-3. Виконувати асинхронну постобробку медіа у фоновому виконавці: стиснення, генерацію трьох похідних розмірів і видалення секції EXIF із подальшим переведенням публікації у стан `published`.
-4. Переводити публікацію з обмеженим часом життя (6, 12 або 24 години) у приватний архів автора відкладеною ідемпотентною задачею та виконувати відновлювальне сканування пропущених задач при старті застосунку.
+2\. Приймати публікацію з набором до десяти зображень, виконувати синхронну валідацію формату й розміру, створювати запис у стані `pending` та повертати відповідь клієнту до початку постобробки.
+3\. Виконувати асинхронну постобробку медіа у фоновому виконавці: стиснення, генерацію трьох похідних розмірів і видалення секції EXIF із подальшим переведенням публікації у стан `published`.
+4\. Переводити публікацію з обмеженим часом життя (6, 12 або 24 години) у приватний архів автора відкладеною ідемпотентною задачею та виконувати відновлювальне сканування пропущених задач при старті застосунку.
 
-**Модуль соціального графа та стрічки**
+#### Модуль соціального графа та стрічки
 
-5. Створювати та скасовувати підписки з перевіркою інваріанту не більше 1000 активних підписок на обліковий запис, закріпленого на рівні схеми бази даних.
-6. Формувати хронологічну стрічку за keyset-пагінацією з кешуванням результату в Redis та інвалідацією за доменною подією публікації.
+5\. Створювати та скасовувати підписки з перевіркою інваріанту не більше 1000 активних підписок на обліковий запис, закріпленого на рівні схеми бази даних.
+6\. Формувати хронологічну стрічку за keyset-пагінацією з кешуванням результату в Redis та інвалідацією за доменною подією публікації.
 
-**Модуль комунікації в реальному часі**
+#### Модуль комунікації в реальному часі
 
-7. Доставляти повідомлення приватних діалогів через WebSocket з автентифікацією на етапі handshake, підтвердженням доставки, індикаторами прочитання та персистентним зберіганням історії в PostgreSQL.
+7\. Доставляти повідомлення приватних діалогів через WebSocket з автентифікацією на етапі handshake, підтвердженням доставки, індикаторами прочитання та персистентним зберіганням історії в PostgreSQL.
 
-**Модуль спостережуваності та адміністрування**
+#### Модуль спостережуваності та адміністрування
 
-8. Публікувати стан сервісів і метрики черг на ендпоінтах `/health`, `/ready` та `/metrics` у форматі Prometheus, забезпечувати повторний запуск невдалих задач і перегляд черги недоставлених повідомлень.
+8\. Публікувати стан сервісів і метрики черг на маршрутах `/health`, `/ready` та `/metrics` у форматі Prometheus, забезпечувати повторний запуск невдалих задач і перегляд черги недоставлених повідомлень.
 
 ### 1.5.3 Нефункціональні вимоги (NFRs)
 
@@ -136,12 +136,12 @@
 
 | ID | Категорія | Вимога | Спосіб перевірки |
 | --- | --- | --- | --- |
-| NFR-01 | Продуктивність | p95 часу відгуку ендпоінта створення публікації ≤ 200 мс при 500 RPS, без урахування фонової постобробки | Навантажувальний сценарій k6 |
+| NFR-01 | Продуктивність | p95 часу відгуку маршруту створення публікації ≤ 200 мс при 500 RPS, без урахування фонової постобробки | Навантажувальний сценарій k6 |
 | NFR-02 | Продуктивність | p95 вибірки сторінки стрічки (20 записів) ≤ 150 мс при 500 RPS; частка влучань у кеш ≥ 80 % | k6, метрики Redis |
 | NFR-03 | Продуктивність | Затримка доставки WebSocket-повідомлення: медіана ≤ 100 мс, p95 ≤ 250 мс при 1000 одночасних з'єднань | k6, сценарій ws |
 | NFR-04 | Асинхронна обробка | p95 часу від прийому публікації до завершення постобробки 10 зображень ≤ 30 с; відхилення спрацювання TTL-задачі ≤ 60 с | Метрики черги BullMQ |
-| NFR-05 | Масштабованість | Горизонтальне масштабування Real-Time шлюзу до 4 екземплярів без втрати подій; незалежне масштабування пулу воркерів | Сценарій на Testcontainers |
-| NFR-06 | Надійність | Доступність програмного інтерфейсу ≥ 99,5 % на календарний місяць | Журнал ендпоінта `/health` |
+| NFR-05 | Масштабованість | Горизонтальне масштабування Real-Time шлюзу до 4 екземплярів без втрати подій; незалежне масштабування пулу фонових обробників | Сценарій на Testcontainers |
+| NFR-06 | Надійність | Доступність програмного інтерфейсу ≥ 99,5 % на календарний місяць | Журнал маршруту `/health` |
 | NFR-07 | Відмовостійкість | До 5 повторних спроб з експоненційною витримкою, далі dead-letter; збереження черги при перезапуску; відновлювальне сканування ≤ 2 хв | Тест із перезапуском контейнера |
 | NFR-08 | Резервне копіювання | Щоденне повне копіювання PostgreSQL з архівуванням WAL; RPO ≤ 15 хв, RTO ≤ 1 год | Пробне відновлення з копії |
 | NFR-09 | Безпека | OAuth 2.0 / OIDC-сумісна схема, підписані JWT (RS256); access-токен 15 хв, refresh 30 діб із ротацією; TLS 1.3; паролі Argon2id | Ручний аудит, тести безпеки |
@@ -156,16 +156,15 @@
 
 ## Джерела
 
-
-1. The architecture of Mastodon. SoftwareMill. URL: https://softwaremill.com/the-architecture-of-mastodon/
-2. How To Scale Your Mastodon Server. DigitalOcean. URL: https://www.digitalocean.com/community/tutorials/how-to-scale-your-mastodon-server
-3. Scaling Mastodon in the Face of an Exodus. nora.codes. URL: https://nora.codes/post/scaling-mastodon-in-the-face-of-an-exodus/
-4. Scaling up your Mastodon Sidekiq workers for better performance. Thomas Leister. URL: https://thomas-leister.de/en/scaling-up-mastodon/
-5. Instagram architecture & database. ScaleYourApp. URL: https://scaleyourapp.com/instagram-architecture-how-does-it-store-search-billions-of-images/
-6. How Instagram scaled to 14 million users with only 3 engineers. Engineer's Codex. URL: https://read.engineerscodex.com/p/how-instagram-scaled-to-14-million
-7. Instagram: From Redis to Cassandra and the Rocksandra Storage Engine. URL: https://sujeet.pro/articles/instagram-cassandra-migration
-8. Federation Architecture. Bluesky Documentation. URL: https://docs.bsky.app/docs/advanced-guides/federation-architecture
-9. Firehose. Bluesky Documentation. URL: https://www.docs.bsky.app/docs/advanced-guides/firehose
-10. How Does BlueSky Work? Steve Klabnik. URL: https://steveklabnik.com/writing/how-does-bluesky-work/
-11. You can just hack on ATProto. Vicki Boykis. URL: https://vickiboykis.com/2025/01/23/you-can-just-hack-on-atproto/
-12. EU KIDS Act: Minimum Age 15, Safe-by-Default Design and Mandatory Age Verification. Jones Day, 2026. URL: https://www.jonesday.com/en/insights/2026/11/eu-kids-act-minimum-age-15-safebydefault-design-and-mandatory-age-verification
+1. The architecture of Mastodon. SoftwareMill. URL: <https://softwaremill.com/the-architecture-of-mastodon/>
+2. How To Scale Your Mastodon Server. DigitalOcean. URL: <https://www.digitalocean.com/community/tutorials/how-to-scale-your-mastodon-server>
+3. Scaling Mastodon in the Face of an Exodus. nora.codes. URL: <https://nora.codes/post/scaling-mastodon-in-the-face-of-an-exodus/>
+4. Scaling up your Mastodon Sidekiq workers for better performance. Thomas Leister. URL: <https://thomas-leister.de/en/scaling-up-mastodon/>
+5. Instagram architecture & database. ScaleYourApp. URL: <https://scaleyourapp.com/instagram-architecture-how-does-it-store-search-billions-of-images/>
+6. How Instagram scaled to 14 million users with only 3 engineers. Engineer's Codex. URL: <https://read.engineerscodex.com/p/how-instagram-scaled-to-14-million>
+7. Instagram: From Redis to Cassandra and the Rocksandra Storage Engine. URL: <https://sujeet.pro/articles/instagram-cassandra-migration>
+8. Federation Architecture. Bluesky Documentation. URL: <https://docs.bsky.app/docs/advanced-guides/federation-architecture>
+9. Firehose. Bluesky Documentation. URL: <https://www.docs.bsky.app/docs/advanced-guides/firehose>
+10. How Does BlueSky Work? Steve Klabnik. URL: <https://steveklabnik.com/writing/how-does-bluesky-work/>
+11. You can just hack on ATProto. Vicki Boykis. URL: <https://vickiboykis.com/2025/01/23/you-can-just-hack-on-atproto/>
+12. EU KIDS Act: Minimum Age 15, Safe-by-Default Design and Mandatory Age Verification. Jones Day, 2026. URL: <https://www.jonesday.com/en/insights/2026/11/eu-kids-act-minimum-age-15-safebydefault-design-and-mandatory-age-verification>
