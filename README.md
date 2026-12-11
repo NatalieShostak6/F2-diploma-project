@@ -12,10 +12,22 @@
 | --- | --- |
 | `/src` | Вихідний код платформи |
 | `/docs` | Документація проєкту за принципом Documentation as Code |
+| `/.github/workflows` | Конвеєри GitHub Actions, зокрема перевірка якості документації |
 
 ## Документація
 
+- [Огляд документації](docs/README.md) — структура розділів, вимоги, календарний план
 - [Thesis Proposal](docs/proposal.md) — технічна картка проєкту
+- [Розділ 2](docs/2_design.md) — обґрунтування архітектурних рішень та проєктування системи
+- [Зведений документ Розділів 1–2 у Google Docs](https://docs.google.com/document/d/1pjDbVG8YoUmGM2WwpnIoLH8wP483rgKbCL4klLhj27M/edit?usp=sharing)
+
+## Контроль якості документації
+
+Кожен Pull Request у гілку `main`, що змінює файли документації, запускає
+конвеєр [Docs Quality Gate](.github/workflows/docs-linter.yml). Конвеєр
+перевіряє файли `docs/**/*.md` засобом markdownlint за правилами з файлу
+[.markdownlint.json](.markdownlint.json): стиль та ієрархію заголовків,
+оформлення списків, таблиць і блоків коду, написання назв технологій.
 
 ## Угоди
 
